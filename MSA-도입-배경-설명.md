@@ -1,7 +1,7 @@
 
 ## MSA(Microservices Architecture) 선택 배경
 
-### 1. 프로젝트 예상
+### 1. 프로젝트 아키텍쳐
 ![image](https://github.com/user-attachments/assets/c6227201-63b5-4115-bc03-180c51768676)
 
 본 프로젝트는 Lambda Architecture 기반으로 구성된 데이터 수집 및 분석 시스템으로 <br>
