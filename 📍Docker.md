@@ -1,1 +1,184 @@
-ㅇ
+우리 프로젝트는 기능 단위로 분리된 MSA 구조로 구성되어 있다. 개발자가 각 서비스별로 병렬 개발을 진행해야 하는 상황에서 환경 통일은 필수적이다.
+
+서비스마다 사용하는 언어나 라이브러리, 실행 조건이 다르고, Kafka나 Spark, Redis처럼 외부 시스템도 많기에 모든 구성 요소를 컨테이너화해 동일한 조건에서 실행할 수 있어야 한다.
+
+Docker는 이를 해결하는 가장 실용적인 방법이다.각 서비스는 Dockerfile로 이미지화하고, docker-compose로 통합 실행 환경을 구성함으로써 개발 환경의 일관성과 재현성을 확보할 수 있다.<br>
+또한, Docker 기반 구성은 이후 Kubernetes 배포 및 CI/CD 자동화에도 자연스럽게 연결된다.<br>
+
+## ❓ 그렇다면 도커는 무엇일까?
+
+아래와 같은 예를 들어보자! ^ㅅ^<br>
+![image](https://github.com/user-attachments/assets/8f52fa07-5e96-434e-a635-7b602686e9f3)<br>
+첫 번째는 머신러닝 모델 서빙용 API다.
+Flask와 TensorFlow 1.15 기반으로 개발되었고, Python 3.6 환경에서만 안정적으로 작동한다.<Br>
+TensorFlow 1.x는 Python 3.7 이상 버전과 호환성 문제가 있어, Python 버전이 조금만 달라도 모델이 정상적으로 로드되지 않거나 실행 오류가 발생한다.
+
+두 번째는 최신 웹 서비스로, FastAPI와 asyncio 기반 기능을 적극 활용하며 개발되었다.<br>
+이 앱은 Python 3.11 환경에서 테스트되었고, 최신 언어 기능에 의존하기 때문에 Python 3.9 이하 버전에서는 아예 실행되지 않는다.
+
+이처럼 두 애플리케이션은 서로 다른 Python 버전과 실행 환경을 필요로 한다. 이 두 애플리케이션을 동시에 같은 서버에서 돌려야 한다면 어떻게 해야할까?
+
+전통적으로는 위 문제를 해결하기 위해서는 가상머신(VM)을 사용한다. 각 서비스마다 OS와 런타임 환경을 갖춘 VM을 생성하고 그 위에 애플리케이션을 실행하는 방식이다. 
+
+![image](https://github.com/user-attachments/assets/78e2ee9f-922d-446c-83a4-73821a693059)
+
+위 그림은 각각 가상화방식을 나타낸다. 
+- 호스트 가상화
+- 하이퍼바이저 가상화
+- 컨테이너 가상화
+
+이 중 도커는 컨테이너 가상화에 해당한다. 컨테이너 가상화는 호스트 OS커널을 공유하되, 파일시스템, 라이브러리, 런타임 등은 완전히 독립적으로 동작한다.<br>
+즉, 서로 다른 실행 환경이 필요한 애플리케이션들을 각각 하나의 컨테이너로 분리하고 동일한 서버에 올려 실행함으로써 각 애플리케이션의 독립성과 안정성을 보장할 수 있다.
+
+![image](https://github.com/user-attachments/assets/5039e45a-21ea-4672-bc3e-78d49f0200c2)
+
+
+## ❓ 그럼 컨테이너란 무엇이고 어떻게 만들 수 있는걸까?
+
+컨테이너는 애플리케이션이 실행되기 위한 모든 환경을 하나의 패키지로 묶은 실행 단위다. <br>
+코드뿐 아니라 실행에 필요한 라이브러리, 설정 파일, OS 레벨의 의존성까지 포함되며 이 컨테이너는 어디서 실행하든 항상 동일하게 동작한다는 것이 핵심이다.
+
+### 1. Dockerfile 만드는 방법
+
+Docker에서 컨테이너는 이미지로부터 생성된다. 이 때 이미지를 만드는 파일이 바로 `Dockerfile`이다. 
+
+```Dockerfile
+#1. 베이스 이미지를 명시해준다.
+FROM baseImage
+
+#2. 추가적으로 필요한 파일을 다운받기 위한 명령어를 명시한다.
+RUN command
+
+#3. 컨테이너 시작 시 실행 될 명령어를 명시한다. 
+CMD ["executable"]
+```
+우리 프로젝트의 crawler-service 컨테이너를 만든다고 가정한다면 아래와 같다.
+```Dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY . /app
+
+RUN pip install -r requirements.txt
+
+CMD ["python", "main.py"]
+```
+1. `FROM python:3.11-slim`
+    - 베이스 이미지 설정
+    - `python:3.11-slim` 이미지를 기반으로 새로운 이미지를 만든다.
+
+2. `WORKDIR /app`
+    - 작업 디렉토리 설정
+    - 이후의 모든 명령(COPY, RUN, CMD 등)은 `/app`디렉토리 안에서 실행되게 된다.
+
+3. `COPY . /app`
+    - 현재 로컬 디렉토리의 모든 파일을 컨테이너 `/app`으로 복사한다. 
+    - `Dockerfile`이 위치한 경로에 있는 모든 코드, 설정, 의존성 등을 `/app`으로 복사한다.
+    - 일반적으로 Python 코드, requirement.txt등이 포함된다. 
+
+4. `RUN pip install -r requirements.txt`
+    - 의존성 패키지 설치. 설치 된 라이브러리는 호스트와 무관하게 컨테이너 내부에만 적용된다. 
+
+5. `CMD ["python", "main.py"]`
+    - 컨테이너 실행 시 기본으로 실행할 명령어 설정
+    - 도커 컨테이너 내부에서 `python main.py` 명령어가 실행되면서 `main.py`스크립트가 실행됨.
+    - 호스트 OS에서 `docker run`명령어를 실행하면 해당 명령어가 자동으로 실행된다. 
+    - CMD는 하나만 존재할 수 있기 때문에 여러 명령어를 실행해야 한다면 JSON 배열 형식을 권장한다. 
+
+만들어진 도커파일은 아래와 같이 실행된다. 
+
+```bash
+1. Dockerfile 작성
+2. docker build -t <이미지명> .
+3. docker run <이미지명>
+```
+
+
+### Dockerfile의 위치 
+
+```css
+datajob-insights/
+├── services/
+│   ├── crawler-service/
+│   │   ├── app/
+│   │   │   └── main.py
+│   │   ├── requirements.txt
+│   │   ├── Dockerfile
+│   │   └── k8s/
+│   │       ├── deployment.yaml
+│   │       └── service.yaml
+│   │
+│   ├── api-service/
+│   │   ├── app/
+│   │   │   └── main.py
+│   │   ├── requirements.txt
+│   │   ├── Dockerfile
+│   │   └── k8s/
+│   │       ├── deployment.yaml
+│   │       └── service.yaml
+│   │
+│   ├── consumer-service/
+│   ├── etl-service/
+│   └── dashboard-service/
+│
+├── infra/
+│   ├── docker-compose.yml
+│   ├── .env.example
+│   └── volumes/, nginx/, etc.
+│
+├── .github/
+│   └── workflows/
+│       └── deploy.yml
+│
+└── README.md
+```
+
+### docker-compose.yml
+
+```yaml
+version: '3.9'
+services:
+  crawler:
+    build: ../services/crawler-service
+    ports:
+      - "8001:8000"
+    depends_on:
+      - kafka
+
+  api:
+    build: ../services/api-service
+    ports:
+      - "8002:8000"
+    depends_on:
+      - kafka
+
+  consumer:
+    build: ../services/consumer-service
+    depends_on:
+      - kafka
+      - redis
+
+  dashboard:
+    build: ../services/dashboard-service
+    ports:
+      - "8501:8501"
+    depends_on:
+      - redis
+
+  kafka:
+    image: bitnami/kafka:latest
+    ...
+```
+
+Docker Compose는 여러개의 컨테이너(서비스)를 하나의 설정 파일로 정의하고, 한 번에 실행,종료,관리 할 수 있도록 해주는 도구다.<br>
+도커는 기본적으로 `하나의 Dockerfile > 하나의 이미지 > 하나의 컨테이너 실행`이 기본인 구조다.<br>
+하지만 우리 프로젝트와 같이 각 도메인 별로 서비스가 분리되어 있고 각 컨테이너를 동시에 띄우고 이들이 서로 연결되어 순서대로 시작되어야 한다면 <br>
+모든 서비스마다 `docker run <이미지명>`을 명령어로 수행하는 것은 매우 번잡스럽다. <br>
+그렇기 때문에 `docker-compose.yml`을 만들어 모든 컨테이너들의 시작과 종료를 한번에 관리하는 것이다.  
+
+```bash
+docker compose up -d --build              # 백그라운드 빌드 실행
+docker compose logs -f api                # api 서비스 로그 보기
+docker compose exec crawler /bin/bash     # crawler 컨테이너 내부 접속
+docker compose down --volumes             # 모든 컨테이너 + 볼륨 제거
+```
