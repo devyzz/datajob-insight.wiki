@@ -115,8 +115,7 @@ CMD ["python", "main.py"]
 datajob-insights/
 ├── services/
 │   ├── crawler-service/
-│   │   ├── app/
-│   │   │   └── main.py
+│   │   ├── app/                   # 크롤러 main.py, utils 등
 │   │   ├── requirements.txt
 │   │   ├── Dockerfile
 │   │   └── k8s/
@@ -124,8 +123,7 @@ datajob-insights/
 │   │       └── service.yaml
 │   │
 │   ├── api-service/
-│   │   ├── app/
-│   │   │   └── main.py
+│   │   ├── app/                   # FastAPI app
 │   │   ├── requirements.txt
 │   │   ├── Dockerfile
 │   │   └── k8s/
@@ -133,56 +131,144 @@ datajob-insights/
 │   │       └── service.yaml
 │   │
 │   ├── consumer-service/
-│   ├── etl-service/
-│   └── dashboard-service/
+│   │   ├── app/                   # Kafka Consumer
+│   │   ├── requirements.txt
+│   │   ├── Dockerfile
+│   │   └── k8s/
+│   │       ├── deployment.yaml
+│   │       └── service.yaml
+│
+│   ├── etl-service/              # Airflow + Spark ETL 처리용 (배치)
+│   └── dashboard-service/        # Streamlit 또는 Superset 등
 │
 ├── infra/
-│   ├── docker-compose.yml
-│   ├── .env.example
-│   └── volumes/, nginx/, etc.
+│   ├── docker-compose.yml        # 전체 시스템 통합 구동 파일
+│   ├── .env.example              # 환경 변수 예시
+│   └── volumes/                  # 데이터 볼륨 바인딩
 │
 ├── .github/
 │   └── workflows/
-│       └── deploy.yml
+│       └── deploy.yml            # GitHub Actions CI/CD
 │
 └── README.md
 ```
 
-### docker-compose.yml
+### infra/docker-compose.yml
 
 ```yaml
-version: '3.9'
-services:
-  crawler:
-    build: ../services/crawler-service
-    ports:
-      - "8001:8000"
-    depends_on:
-      - kafka
+version: '3.9'  # Docker Compose 파일 버전
 
+services:
+  # ------------------------
+  # Kafka 클러스터를 위한 Zookeeper
+  # ------------------------
+  zookeeper:
+    image: bitnami/zookeeper:latest    # Kafka용 Zookeeper 이미지 사용
+    ports:
+      - "2181:2181"                    # Zookeeper 기본 포트 (Kafka 내부 통신용)
+
+  # ------------------------
+  # Kafka 브로커 (중앙 메시지/이벤트 허브)
+  # ------------------------
+  kafka:
+    image: bitnami/kafka:latest        # Kafka 이미지
+    ports:
+      - "9092:9092"                    # Kafka 기본 외부 노출 포트
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181   # Zookeeper와 연결 정보
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092  # 컨테이너 간 통신 시 Kafka 주소
+    depends_on:
+      - zookeeper                      # Zookeeper가 먼저 실행되어야 Kafka 실행 가능
+
+  # ------------------------
+  # Redis (실시간 키워드 랭킹 캐시, Streamlit 연동 등)
+  # ------------------------
+  redis:
+    image: redis:latest
+    ports:
+      - "6379:6379"                    # Redis 기본 포트
+
+  # ------------------------
+  # PostgreSQL (분석결과 저장 + Superset 대시보드 연동용)
+  # ------------------------
+  postgres:
+    image: postgres:14
+    environment:
+      POSTGRES_USER: user             # 초기 사용자명
+      POSTGRES_PASSWORD: password     # 초기 비밀번호
+      POSTGRES_DB: datajob            # 초기 생성할 DB명
+    ports:
+      - "5432:5432"                    # PostgreSQL 기본 포트
+    volumes:
+      - pgdata:/var/lib/postgresql/data  # 데이터 지속 저장을 위한 볼륨 설정
+
+  # ------------------------
+  # MongoDB (크롤링 원본 데이터 저장용)
+  # ------------------------
+  mongo:
+    image: mongo:latest
+    ports:
+      - "27017:27017"                  # MongoDB 기본 포트
+    volumes:
+      - mongodata:/data/db             # 데이터 볼륨
+
+  # ------------------------
+  # 크롤러 서비스 (채용공고 수집 → Kafka Publish)
+  # ------------------------
+  crawler:
+    build: ../services/crawler-service  # Dockerfile 위치
+    depends_on:
+      - kafka                          # Kafka가 먼저 떠야 크롤링 후 메시지를 보낼 수 있음
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092  # Kafka 연결 정보 환경변수
+
+  # ------------------------
+  # API 서비스 (FastAPI 기반 사용자 입력 처리 or 결과 제공)
+  # ------------------------
   api:
     build: ../services/api-service
     ports:
-      - "8002:8000"
+      - "8000:8000"                    # FastAPI 기본 포트
     depends_on:
       - kafka
+      - postgres
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      POSTGRES_URI: postgres://user:password@postgres:5432/datajob
 
+  # ------------------------
+  # Kafka Consumer 서비스 (Kafka → MongoDB 등으로 적재)
+  # ------------------------
   consumer:
     build: ../services/consumer-service
     depends_on:
       - kafka
-      - redis
+      - mongo
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MONGO_URI: mongodb://mongo:27017
 
+  # ------------------------
+  # 실시간 대시보드 서비스 (예: Streamlit)
+  # ------------------------
   dashboard:
     build: ../services/dashboard-service
     ports:
-      - "8501:8501"
+      - "8501:8501"                    # Streamlit 기본 포트
     depends_on:
       - redis
+      - postgres
+    environment:
+      REDIS_HOST: redis
+      POSTGRES_URI: postgres://user:password@postgres:5432/datajob
 
-  kafka:
-    image: bitnami/kafka:latest
-    ...
+# ------------------------
+# 데이터 저장소 (Docker 볼륨)
+# ------------------------
+volumes:
+  pgdata:     # PostgreSQL 데이터 유지
+  mongodata:  # MongoDB 데이터 유지
+
 ```
 
 Docker Compose는 여러개의 컨테이너(서비스)를 하나의 설정 파일로 정의하고, 한 번에 실행,종료,관리 할 수 있도록 해주는 도구다.<br>
@@ -199,3 +285,61 @@ docker compose down --volumes             # 모든 컨테이너 + 볼륨 제거
 
 Kubernetes의 활용 방식과 각 Docker 이미지별 배포 전략에 대해서는 추후 별도로 다루도록 하겠습니다!! ^^
 
+
+--- 
+
+### cf) 프로젝트 흐름도 
+```less
+[사용자 브라우저]
+       │
+       ▼
+────────────────────────────────────────────────────────────
+[services/dashboard-service]
+┌──────────────────────────────────────────────────────┐
+│ dashboard-service (Streamlit, Superset)              │ :8501
+│   ├─ Redis 인기 키워드 → 실시간 랭킹 탭              │
+│   ├─ PostgreSQL 채용공고 → 전체 데이터 표, 분석 탭   │
+│   └─ (선택) API-service 통해 데이터 fetch            │
+└──────────────────────────────────────────────────────┘
+         ▲                          ▲
+         │                          │
+     실시간 캐시                정형 분석 결과
+         │                          │
+─────────┴────────────    ─────────┴──────────────
+[infra] Redis :6379         [infra] PostgreSQL :5432
+                             ▲
+                             │
+────────────────────────────────────────────────────────────
+[services/etl-service]
+┌──────────────────────────────────────────────────────┐
+│ Spark ETL (Airflow 트리거)                           │
+│   ├─ MongoDB or S3 → 원시 데이터 로딩                │
+│   ├─ 기술 트렌드/공고 추이 분석                      │
+│   ├─ PostgreSQL & Redshift로 저장                   │
+└──────────────────────────────────────────────────────┘
+                             ▲
+                             │ Kafka 메시지 기반 배치 트리거
+────────────────────────────────────────────────────────────
+[infra] Kafka (KRaft 모드) :9092
+                             ▲
+       ┌─────────────────────┴─────────────────────┐
+       │                                           │
+[services/crawler-service]                [services/api-service]
+┌────────────────────────────┐           ┌────────────────────────────┐
+│ Crawler                    │           │ API-Service                │ :8000
+│ (채용공고 → Kafka batch)   │           │ (유저 입력 → Kafka stream) │
+└────────────────────────────┘           └────────────────────────────┘
+       ▲                                           │
+       │ 채용공고 수집                              │ 사용자 입력 이벤트
+       ▼                                           ▼
+Kafka batch_topic                          Kafka stream_topic
+       │                                           │
+       ▼                                           ▼
+───────────────                        ─────────────────────────
+[services/consumer-service]           [services/consumer-service]
+┌────────────────────────────┐        ┌────────────────────────────┐
+│ Batch Consumer             │        │ Stream Consumer            │
+│ (Kafka → MongoDB / S3)     │        │ (Kafka → Redis or ES)      │
+└────────────────────────────┘        └────────────────────────────┘
+
+```
